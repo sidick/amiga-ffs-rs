@@ -91,7 +91,9 @@ finished by calling again. `Mutator::compact`, `defragment_file`,
 `relocate_header` and `make_room` reorganise existing volumes with a
 safety property the best-known prior art lacks (ReOrg's manual admits a
 "must not be interrupted" phase; this crate's worst crash outcome at
-any write is a leaked block). Allocation follows a measured layout
+any write is a leaked block). `Mutator::require_clean(true)` makes the
+compaction entry points refuse (`CompactError::NotClean`) unless
+`validate()` finds no structural problem first (leaks don't count). Allocation follows a measured layout
 policy — metadata clustered at the root where directory walks pay, file
 data as single ascending runs where streaming pays — and ordinary
 writes place blocks by the same policy, so rewriting a file's content

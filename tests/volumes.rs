@@ -9233,6 +9233,94 @@ fn compact_dry_run_writes_nothing_and_reports_the_work() {
     );
 }
 
+/// `Mutator::require_clean` refuses compaction on a volume with a
+/// structural problem (here an entry filed under the wrong hash slot,
+/// which `validate()` reports and `Mutator::open` does not refuse), exempts
+/// a dry run, and is off by default.
+#[test]
+fn require_clean_refuses_compaction_on_a_structurally_dirty_volume() {
+    let mut b = Builder::new(Variant::FfsIntl, 512, 512, b"Dirty");
+    let root = b.root_lba();
+    let file = b.add_file(root, b"Payload", b"", &pattern(3000)).header;
+    let size = hash_table_size(512);
+    let slot = name_hash(b"Payload", Variant::FfsIntl.fold(), size) as usize;
+    let wrong = (slot + 1) % size as usize;
+    b.poke(root, OFF_HASH_TABLE + slot * 4, 0);
+    b.poke(root, OFF_HASH_TABLE + wrong * 4, file as u32);
+    b.add_bitmap(true);
+    let mut vol = Volume::open(b.finish(), None).unwrap();
+    assert!(!vol.validate().is_clean(), "test setup: must be dirty");
+
+    let mut m = Mutator::open(vol).unwrap().require_clean(true);
+    assert!(matches!(
+        m.compact(&CompactOptions::new()),
+        Err(CompactError::NotClean { .. })
+    ));
+    assert!(matches!(
+        m.defragment_file(file),
+        Err(CompactError::NotClean { .. })
+    ));
+    assert!(matches!(
+        m.relocate_header(file),
+        Err(CompactError::NotClean { .. })
+    ));
+    assert!(matches!(
+        m.relocate_header_to(file, 400),
+        Err(CompactError::NotClean { .. })
+    ));
+
+    // A dry run writes nothing, so it is exempt -- it is exactly the
+    // tool a caller reaches for to decide whether to run `repair()`
+    // first.
+    m.compact(&CompactOptions::new().dry_run(true))
+        .expect("a dry run must not be refused by require_clean");
+
+    // Off by default: the same dirty volume compacts without opting in.
+    let vol = m.into_volume();
+    let mut m2 = Mutator::open(vol).unwrap();
+    m2.defragment_file(file)
+        .expect("require_clean is off by default");
+}
+
+/// A leak alone (allocated, reached by nothing) must not trip the gate --
+/// `repair()` keeps orphans, so refusing on one could never be resolved --
+/// and a clean volume passes it.
+#[test]
+fn require_clean_allows_leaks_and_clean_volumes() {
+    let mut b = Builder::new(Variant::FfsIntl, 512, 512, b"Leaky");
+    let root = b.root_lba();
+    let file = b.add_file(root, b"Payload", b"", &pattern(3000)).header;
+    b.add_bitmap(true);
+    let mut vol = Volume::open(b.finish(), None).unwrap();
+    assert!(vol.validate().is_clean(), "test setup: starts clean");
+
+    let mut m = Mutator::open(vol).unwrap().require_clean(true);
+    m.compact(&CompactOptions::new())
+        .expect("a clean volume passes the gate");
+
+    // Leak a file: unlink without releasing leaves an OrphanBlock.
+    let vol = m.into_volume();
+    let mut m = Mutator::open(vol).unwrap().require_clean(true);
+    m.create_file(root, b"Stray", &amiga_ffs::Metadata::new(), &pattern(600))
+        .unwrap();
+    m.unlink(root, b"Stray").unwrap();
+    let mut vol = m.into_volume();
+    let report = vol.validate();
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| matches!(f, Finding::OrphanBlock { .. })),
+        "test setup: only leaks"
+    );
+    assert!(!report.findings.is_empty(), "test setup: a leak exists");
+
+    let mut m = Mutator::open(vol).unwrap().require_clean(true);
+    m.compact(&CompactOptions::new())
+        .expect("a leak alone must not trip the gate");
+    m.defragment_file(file).expect("nor a single-file call");
+}
+
 #[test]
 fn tier2_relocates_a_file_header_and_everything_still_reads_ffs() {
     let mut vol = populated(Variant::FfsIntl, 512, 1760, |pop| {
