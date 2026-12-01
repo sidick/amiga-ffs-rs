@@ -50,7 +50,7 @@
 //! and [`crate::Volume::comment`]'s comment-block header-key check are all *hard*
 //! read errors (unlike a directory child's `parent` longword, which
 //! [`crate::resize`]'s own root-move already leaves briefly stale and
-//! which only [`Finding::ParentMismatch`](crate::Finding::ParentMismatch)
+//! which only [`Finding::ParentMismatch`]
 //! reports) — so patching them in place, whichever side of the commit it
 //! happens on, leaves a window in which a crash makes the file
 //! unreadable through the *currently authoritative* header number.
@@ -164,6 +164,7 @@ use crate::format::wr32;
 use crate::layout::*;
 use crate::mutate::{MutateError, Mutator};
 use crate::read::EntryKind;
+use crate::validate::Finding;
 use crate::{be32, hash_table_size, BlockMedium, Transport};
 
 // ---------------------------------------------------------------------------
@@ -173,6 +174,7 @@ use crate::{be32, hash_table_size, BlockMedium, Transport};
 /// Everything compaction refuses, on top of what [`Mutator`] already
 /// refuses for the same reasons ([`CompactError::Mutate`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompactError<E> {
     /// An ordinary [`Mutator`] refusal — a bad checksum, a chain that
     /// will not parse, the allocator declining. See [`MutateError`].
@@ -195,8 +197,10 @@ pub enum CompactError<E> {
         lba: u64,
     },
     /// [`Mutator::require_clean`] is set and
-    /// [`crate::Volume::validate`] did not report clean immediately
-    /// before this call. Nothing was written; run
+    /// [`crate::Volume::validate`] reported something other than a leak
+    /// ([`Finding::OrphanBlock`]) or a short bitmap
+    /// ([`Finding::BitmapIncomplete`]) immediately before this call (or
+    /// reported so much it truncated). Nothing was written; run
     /// [`crate::Volume::repair`] (or otherwise resolve the findings) and
     /// retry.
     NotClean {
@@ -224,7 +228,7 @@ impl<E: fmt::Display> fmt::Display for CompactError<E> {
             ),
             Self::NotClean { report } => write!(
                 f,
-                "refusing to compact: Volume::validate() found {} issue(s){}",
+                "refusing to compact: Volume::validate() found {} finding(s){}",
                 report.findings.len(),
                 if report.truncated { " (truncated)" } else { "" }
             ),
@@ -450,17 +454,32 @@ impl<S: BlockMedium> Mutator<S> {
     /// point rather than once per file or header it relocates
     /// internally — see that method's own documentation for why the cost
     /// of `Volume::validate` is paid at most once per call here.
+    ///
+    /// Leaks ([`Finding::OrphanBlock`]) and a bitmap short of the volume's
+    /// end ([`Finding::BitmapIncomplete`]) do not count: relocation never
+    /// reads or moves a block nothing reaches, `Volume::repair` keeps
+    /// orphans on purpose, and a `Mutator` leaves them itself (`unlink`,
+    /// an interrupted delete), so refusing on them could never be
+    /// resolved. A truncated report does count, since the findings it
+    /// dropped might be the ones that matter.
     fn refuse_unless_clean(&mut self) -> Result<(), CompactError<Transport<S>>> {
         if !self.require_clean {
             return Ok(());
         }
         let report = self.vol.validate();
-        if report.is_clean() {
-            Ok(())
-        } else {
+        let blocking = report.truncated
+            || report.findings.iter().any(|f| {
+                !matches!(
+                    f,
+                    Finding::OrphanBlock { .. } | Finding::BitmapIncomplete { .. }
+                )
+            });
+        if blocking {
             Err(CompactError::NotClean {
                 report: alloc::boxed::Box::new(report),
             })
+        } else {
+            Ok(())
         }
     }
 }
@@ -1300,6 +1319,13 @@ impl<S: BlockMedium> Mutator<S> {
     /// root, not a bitmap page or bitmap extension block — those are
     /// `crate::resize`'s own job) and how each kind of block found in the
     /// range is relocated.
+    ///
+    /// Not gated by [`Mutator::require_clean`], deliberately: this is the
+    /// primitive `Volume::resize_evacuating` runs to clear a shrink's
+    /// target range, and the whole-volume policy that flag expresses
+    /// belongs to the caller of [`Mutator::compact`], not to the
+    /// evacuation `resize` asks for. A caller who wants the check before
+    /// `make_room` can run `Volume::validate` themselves.
     pub fn make_room(
         &mut self,
         range: Range<u64>,

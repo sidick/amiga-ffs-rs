@@ -822,38 +822,53 @@ impl<S: BlockMedium> Mutator<S> {
         self
     }
 
-    /// Require [`Volume::validate`](crate::Volume::validate) to report
-    /// clean immediately before [`Mutator::compact`]/
+    /// Require [`Volume::validate`](crate::Volume::validate) to find no
+    /// structural problem immediately before [`Mutator::compact`]/
     /// [`Mutator::compact_with`], [`Mutator::defragment_file`] or
     /// [`Mutator::relocate_header`]/[`Mutator::relocate_header_to`] do any
     /// writing, refusing with [`CompactError::NotClean`](crate::compact::CompactError::NotClean)
-    /// otherwise. Off by default.
+    /// otherwise. Off by default. [`Mutator::make_room`] is not gated; see
+    /// its own documentation.
     ///
-    /// Scoped to those four entry points on purpose, not a blanket gate on
+    /// "No structural problem" ignores leaks
+    /// ([`Finding::OrphanBlock`](crate::Finding::OrphanBlock)) and a bitmap
+    /// short of the volume's end
+    /// ([`Finding::BitmapIncomplete`](crate::Finding::BitmapIncomplete)):
+    /// relocation never touches a block nothing reaches, `Volume::repair`
+    /// keeps orphans on purpose, and `Mutator` itself leaves them behind
+    /// (`unlink`, an interrupted delete), so a gate that refused on them
+    /// could never be satisfied. Everything else, and a truncated report,
+    /// refuses.
+    ///
+    /// Scoped to those entry points on purpose, not a blanket gate on
     /// every `Mutator` operation: `Mutator::open`'s own `bitmap_flag`
     /// check (this module's own documentation) is what every write
     /// already requires, and it is enough for create/delete/write, whose
     /// hard-checked reads (`entry_at`, `file_chain`, ...) already refuse
     /// the moment they touch something that does not parse. Compaction is
-    /// different: it can relocate blocks a *soft* inconsistency
-    /// (`Finding::ParentMismatch`, an entry in the wrong hash slot, a
-    /// leaked block it never reads) would leave untouched but now
-    /// interleaved with freshly moved data, which is harder to reason
-    /// about after the fact than before it. A caller relocating a caller-
-    /// provided, already-`entry_at`-verified single header is unaffected
-    /// either way, since `entry_at` would already have refused a header
-    /// that does not parse; this flag is for the retroactive, whole-
-    /// volume policy `Mutator::compact` runs.
+    /// different: it can relocate blocks around a *soft* inconsistency
+    /// (`Finding::ParentMismatch`, an entry in the wrong hash slot) that
+    /// it would leave untouched but now interleaved with freshly moved
+    /// data, which is harder to reason about after the fact than before
+    /// it. The gate applies to `relocate_header` and `relocate_header_to`
+    /// too, even for a single already-`entry_at`-verified header: a
+    /// header that parses can still sit in a volume with such a problem.
     ///
     /// A dry-run `compact_with` (`CompactOptions::dry_run`) is exempt —
     /// it writes nothing, and previewing what compaction *would* do is
     /// exactly the tool a caller reaches for to decide whether to run
     /// [`Volume::repair`](crate::Volume::repair) first.
     ///
-    /// `Volume::validate` walks every reachable block, so turning this on
-    /// makes each gated call cost roughly what one `validate()` costs on
-    /// top of its own work — paid once per `compact`/`compact_with` call,
-    /// not once per file or header it relocates internally.
+    /// `Volume::validate` walks every reachable block, so each gated call
+    /// costs roughly one `validate()` on top of its own work. `compact`/
+    /// `compact_with` pay it once, not once per file or header they
+    /// relocate internally; a caller looping over `defragment_file` or
+    /// `relocate_header` pays it per call, and should leave the flag off
+    /// there and `validate()` once themselves.
+    ///
+    /// The flag belongs to this `Mutator`, not the volume: after
+    /// [`Mutator::into_volume`] and a fresh `Mutator::open` it is off
+    /// again.
     pub fn require_clean(mut self, required: bool) -> Self {
         self.require_clean = required;
         self

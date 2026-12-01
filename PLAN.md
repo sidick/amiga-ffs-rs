@@ -1741,6 +1741,29 @@ property of every image shipped, not a tuning detail.
   `Volume::resize_evacuating` — no test added, because nothing here
   changes behaviour to pin.
 
+  **`Mutator::require_clean`, as-built.** `Mutator::open` checks only
+  `bitmap_flag`, which is enough for create/delete/write (their hard-
+  checked reads refuse anything that does not parse) but not for
+  compaction, which can relocate blocks around a *soft* inconsistency
+  (`ParentMismatch`, a misfiled hash-chain entry, a leaked block) and
+  leave it interleaved with moved data. `require_clean(true)` (off by
+  default) runs `Volume::validate()` once before `compact`/`compact_with`,
+  `defragment_file` and `relocate_header`/`relocate_header_to`, refusing
+  with `CompactError::NotClean` (report boxed) before any write. Leaks
+  (`OrphanBlock`) and `BitmapIncomplete` are ignored: found by review —
+  `repair()` keeps orphans on purpose (`LeakKept`) and `unlink` leaves
+  them, so a gate that refused on them could never be satisfied. A
+  truncated report still refuses.
+  `compact_with` calls the unchecked `_avoiding`/`_core` primitives so the
+  cost is once per call, not per item; a dry run is exempt, being the
+  tool for deciding whether to `repair()` first. `make_room` is
+  deliberately not gated: it is `resize_evacuating`'s primitive, and the
+  policy belongs to `compact`'s callers. `CompactError` became
+  `#[non_exhaustive]` with this variant, so this is the last breaking
+  addition to it. Tests:
+  `require_clean_refuses_compaction_on_a_structurally_dirty_volume`,
+  `require_clean_allows_leaks_and_clean_volumes`.
+
   **Wave 3 landed**: passive reorganisation — `Mutator`'s own day-to-day
   writes now place blocks by `Intent` instead of by the bare hint they
   used through wave 2, so a volume gets a little better every time it is
