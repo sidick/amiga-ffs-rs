@@ -869,9 +869,9 @@ impl<E> Allocator<E> {
         }
         let first_word = (from / 32) as usize;
         let last_word = ((to - 1) / 32) as usize;
-        for w in first_word..=last_word {
-            let mut word = self.words[w];
-            let base = w as u64 * 32;
+        for (i, &bits) in self.words[first_word..=last_word].iter().enumerate() {
+            let mut word = bits;
+            let base = (first_word + i) as u64 * 32;
             if base < from {
                 // Bits below the start of the range are not candidates.
                 word &= u32::MAX << (from - base);
