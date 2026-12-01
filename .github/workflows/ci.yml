@@ -9,6 +9,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow dispatches this onto release-please's PR
+  # branch: a PR opened with GITHUB_TOKEN does not trigger
+  # `pull_request`, and a release PR is the last one that should merge
+  # unchecked.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
