@@ -1,0 +1,82 @@
+# Releases are cut by merging a pull request, not by a person running
+# `git tag` and `cargo publish` in the right order from the right
+# checkout. release-please reads the Conventional Commits on `main`
+# since the last tag and keeps one "release" PR open whose diff is the
+# version bump in Cargo.toml and the CHANGELOG.md entry; merging that
+# PR is the decision to release, and everything after it is mechanical.
+#
+# This repository squash-merges, so the commit release-please reads is
+# the *PR title*: `feat: ...` is a minor bump, `fix: ...` a patch, and
+# `feat!:`/`fix!:` (or a `BREAKING CHANGE:` footer) a breaking change —
+# which, before 1.0, `bump-minor-pre-major` in release-please-config.json
+# also files as a minor. A title with no such prefix is invisible to the
+# changelog and never opens a release PR on its own.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+# Nothing by default; each job asks for exactly what it uses.
+permissions: {}
+
+jobs:
+  release-please:
+    name: release PR / tag
+    runs-on: ubuntu-latest
+    permissions:
+      # The tag and the GitHub release.
+      contents: write
+      # The release PR itself.
+      pull-requests: write
+      # Dispatching CI onto the release PR's branch, below.
+      actions: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+      # A PR opened with GITHUB_TOKEN does not trigger `pull_request`
+      # workflows — GitHub's guard against a workflow recursing into
+      # itself — so the release PR would otherwise be the one PR in the
+      # repository merged with no checks on it. `workflow_dispatch` is
+      # the documented exception to that guard: dispatch CI at the
+      # release branch and the run attaches to the PR's head commit like
+      # any other. That keeps "CI is green on the exact commit being
+      # tagged" true without a personal access token to rotate.
+      - if: steps.release.outputs.prs_created == 'true'
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+
+  publish:
+    # Only on the push that *is* a merged release PR: release-please has
+    # just tagged it and created the GitHub release, and the crate
+    # follows. If this job fails the tag still stands — re-run the job
+    # rather than re-cutting the release.
+    name: cargo publish
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # crates.io Trusted Publishing: the job proves which repository
+      # and workflow it is with a GitHub OIDC token and is handed a
+      # crates.io token that lives for half an hour. There is no
+      # long-lived secret in this repository to leak or to expire.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # `cargo publish` builds the packaged crate before uploading it, so
+      # a tarball that does not compile on its own never reaches the
+      # registry.
+      - run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

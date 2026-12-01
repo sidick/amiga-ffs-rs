@@ -2100,6 +2100,25 @@ re-run after each change.
       released), carrying all three milestones rather than the
       read-only surface this box originally anticipated. Version 0.1
       is the primitives section above; 0.2 is read, create and mutate.
+- [x] Release automation (2026-12) — releases through 0.4.0 were cut
+      by hand (tag, `gh release create`, `cargo publish`), and 0.4.0
+      shows what that costs: it was tagged and published but never got
+      its GitHub release. From the release after 0.4.0 the sequence is
+      release-please's (`.github/workflows/release-please.yml`), the
+      same arrangement amiga-rdb adopted the same day: one release PR
+      kept open carrying the `Cargo.toml` bump and the `CHANGELOG.md`
+      entry, derived from Conventional Commit PR titles (the repository
+      squash-merges, so the PR title *is* the commit — `feat:` minor,
+      `fix:` patch, `feat!:`/`fix!:` breaking, which pre-1.0 is also a
+      minor); merging it tags, creates the GitHub release and publishes
+      the crate. The merge stays a human decision, so nothing is
+      released without being asked for. Publishing uses crates.io
+      Trusted Publishing (OIDC) — no registry token is stored here —
+      and the release job dispatches CI onto the release branch, since
+      a PR opened by `GITHUB_TOKEN` would otherwise merge with no
+      checks. `Cargo.toml`'s version, `CHANGELOG.md` and
+      `.release-please-manifest.json` are release-please's files; they
+      are not edited by hand.
 - [x] `#![deny(missing_docs)]` and the API-surface pass that earns a
       1.0 — landed (commit `e278335`). The pass found no renames
       needed: `Populator`/`Mutator` sharing verbs, `Metadata` vs
