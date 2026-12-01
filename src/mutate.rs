@@ -1529,8 +1529,8 @@ impl<S: BlockMedium> Mutator<S> {
         // was 0 throughout), so every one of them — not just the ones
         // past the new length — is now unreachable.
         let free_from = if full_rewrite { 0 } else { n_new };
-        for i in free_from..n_old {
-            self.alloc.free(chain.blocks[i] as u64)?;
+        for &block in chain.blocks.iter().take(n_old).skip(free_from) {
+            self.alloc.free(block as u64)?;
         }
         if let Some(i) = cow_index {
             self.alloc.free(chain.blocks[i] as u64)?;
