@@ -16,6 +16,15 @@ name: release-please
 on:
   push:
     branches: [main]
+  # The recovery path: publish an already-tagged release whose
+  # `cargo publish` never ran or never finished. It has to live in this
+  # file rather than a sibling, because crates.io's Trusted Publisher
+  # entry names this workflow and will hand a token to no other.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish to crates.io (e.g. v0.5.0)"
+        required: true
 
 # Nothing by default; each job asks for exactly what it uses.
 permissions: {}
@@ -23,6 +32,7 @@ permissions: {}
 jobs:
   release-please:
     name: release PR / tag
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       # The tag and the GitHub release.
@@ -45,20 +55,36 @@ jobs:
       # release branch and the run attaches to the PR's head commit like
       # any other. That keeps "CI is green on the exact commit being
       # tagged" true without a personal access token to rotate.
+      #
+      # The branch name is dug out of the `pr` output in the shell, not
+      # with `fromJSON()` in an expression: `env` is evaluated whether or
+      # not `if` lets the step run, and on the push that merges a release
+      # PR there is no open PR, `pr` is empty, and `fromJSON('')` is a
+      # template error that failed this job *after* it had tagged 0.5.0
+      # and so skipped the publish below.
       - if: steps.release.outputs.prs_created == 'true'
-        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+        run: |
+          branch=$(jq -r '.headBranchName // empty' <<<"$PR")
+          if [ -n "$branch" ]; then
+            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          PR: ${{ steps.release.outputs.pr }}
 
   publish:
     # Only on the push that *is* a merged release PR: release-please has
     # just tagged it and created the GitHub release, and the crate
-    # follows. If this job fails the tag still stands — re-run the job
-    # rather than re-cutting the release.
+    # follows — or on a manual dispatch naming a tag. If this job fails
+    # the tag still stands: re-run it, or dispatch this workflow with
+    # the tag, rather than re-cutting the release. `!cancelled()` because
+    # on a dispatch the job above is skipped, and a skipped `needs`
+    # would otherwise skip this one too.
     name: cargo publish
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+      || needs.release-please.outputs.release_created == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -70,7 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
